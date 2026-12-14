@@ -12,6 +12,7 @@ import {
   AssistantRuntimeProvider,
   MessagePrimitiveParts,
   ThreadPrimitiveMessages,
+  useExternalMessageConverter,
   useExternalStoreRuntime,
 } from "@assistant-ui/core/react";
 import type { AssistantRuntime } from "@assistant-ui/core";
@@ -163,5 +164,142 @@ describe("retention", () => {
       undefined,
       undefined,
     ]);
+  });
+
+  it("releases all intermediate external messages across a multi-step tool turn while parts stay mounted", async () => {
+    type StepToolMessage = {
+      id: string;
+      step: number;
+      parts: Array<
+        | { kind: "text"; text: string }
+        | {
+            kind: "tool";
+            toolCallId: string;
+            toolName: string;
+            args: { step: number; index: number };
+            result: { output: string };
+          }
+      >;
+    };
+
+    const STEPS = 20;
+    const convertStepMessage = (m: StepToolMessage): ThreadMessageLike => ({
+      id: m.id,
+      role: "assistant",
+      content: m.parts.map((part) =>
+        part.kind === "text"
+          ? { type: "text" as const, text: part.text }
+          : {
+              type: "tool-call" as const,
+              toolCallId: part.toolCallId,
+              toolName: part.toolName,
+              args: part.args,
+              argsText: JSON.stringify(part.args),
+              result: part.result,
+            },
+      ),
+    });
+
+    const ToolFallback = ({ toolCallId }: { toolCallId: string }) =>
+      createElement("span", { "data-tool-call": toolCallId }, toolCallId);
+    const MultiToolMessage = () =>
+      createElement(MessagePrimitiveParts, {
+        components: { Text, tools: { Fallback: ToolFallback } },
+      });
+    const MULTI_TOOL_COMPONENTS = { Message: MultiToolMessage };
+
+    const App = ({
+      messages,
+      isRunning,
+    }: {
+      messages: StepToolMessage[];
+      isRunning: boolean;
+    }) => {
+      const converted = useExternalMessageConverter({
+        callback: convertStepMessage,
+        messages,
+        isRunning,
+      });
+      const runtime = useExternalStoreRuntime({
+        messages: converted,
+        isRunning,
+        onNew,
+      });
+      return (
+        <AssistantRuntimeProvider runtime={runtime}>
+          <ThreadPrimitiveMessages components={MULTI_TOOL_COMPONENTS} />
+        </AssistantRuntimeProvider>
+      );
+    };
+
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    const renderRoot = createRenderer(root);
+    const intermediateMessageRefs: WeakRef<object>[] = [];
+    const intermediateResultRefs: Array<{
+      step: number;
+      index: number;
+      ref: WeakRef<object>;
+    }> = [];
+
+    const renderStep = async (step: number) => {
+      const message: StepToolMessage = {
+        id: "assistant-multi-step",
+        step,
+        parts: Array.from({ length: step + 1 }, (_, i) => {
+          const result = { output: `step-${step}-tool-${i}` };
+          // React's double-buffered alternate fiber legitimately holds props
+          // from the single immediately preceding commit (STEPS - 2).
+          if (step < STEPS - 2) {
+            intermediateResultRefs.push({
+              step,
+              index: i,
+              ref: new WeakRef(result),
+            });
+          }
+          return [
+            { kind: "text" as const, text: `Step ${i}` },
+            {
+              kind: "tool" as const,
+              toolCallId: `call-${i}`,
+              toolName: "search",
+              args: { step, index: i },
+              result,
+            },
+          ];
+        }).flat(),
+      };
+      if (step < STEPS - 1) {
+        intermediateMessageRefs.push(new WeakRef(message));
+      }
+      await renderRoot(
+        <App messages={[message]} isRunning={step < STEPS - 1} />,
+      );
+    };
+
+    try {
+      for (let step = 0; step < STEPS; step++) {
+        await renderStep(step);
+      }
+
+      expect(container.querySelectorAll("[data-tool-call]")).toHaveLength(
+        STEPS,
+      );
+
+      await collectUntilCleared([
+        ...intermediateMessageRefs,
+        ...intermediateResultRefs.map((entry) => entry.ref),
+      ]);
+      const survivingSteps = intermediateMessageRefs
+        .map((ref, idx) => (ref.deref() !== undefined ? idx : -1))
+        .filter((idx) => idx !== -1);
+      expect(survivingSteps).toEqual([]);
+      const survivingResults = intermediateResultRefs
+        .filter((entry) => entry.ref.deref() !== undefined)
+        .map(({ step, index }) => `${step}:${index}`);
+      expect(survivingResults).toEqual([]);
+    } finally {
+      act(() => root.unmount());
+    }
   });
 });

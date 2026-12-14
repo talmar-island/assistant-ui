@@ -56,7 +56,9 @@ export class MessagePartRuntimeImpl implements MessagePartRuntime {
   private contentBinding: MessagePartSnapshotBinding;
   private messageApi: MessageStateBinding | undefined;
   private threadApi: ThreadBindingWithState | undefined;
-  private readonly interactionState: MessagePartState;
+  private readonly interactionToolCall:
+    | { readonly toolName: string; readonly toolCallId: string }
+    | undefined;
   private readonly interactionMessageId: string | undefined;
   private readonly interactionThreadId: string | undefined;
   private readonly interactionCore: ThreadRuntimeCore | undefined;
@@ -69,19 +71,23 @@ export class MessagePartRuntimeImpl implements MessagePartRuntime {
     this.contentBinding = contentBinding;
     this.messageApi = messageApi;
     this.threadApi = threadApi;
-    this.interactionState = contentBinding.getState();
-    this.interactionMessageId =
-      this.interactionState.type === "tool-call"
-        ? messageApi?.getState().id
+    const initialState = contentBinding.getState();
+    this.interactionToolCall =
+      initialState.type === "tool-call"
+        ? {
+            toolName: initialState.toolName,
+            toolCallId: initialState.toolCallId,
+          }
         : undefined;
-    this.interactionThreadId =
-      this.interactionState.type === "tool-call"
-        ? this.threadApi?.getStateState?.().threadId
-        : undefined;
-    this.interactionCore =
-      this.interactionState.type === "tool-call"
-        ? threadApi?.getState()
-        : undefined;
+    this.interactionMessageId = this.interactionToolCall
+      ? messageApi?.getState().id
+      : undefined;
+    this.interactionThreadId = this.interactionToolCall
+      ? this.threadApi?.getStateState?.().threadId
+      : undefined;
+    this.interactionCore = this.interactionToolCall
+      ? threadApi?.getState()
+      : undefined;
     this.__internal_bindMethods();
   }
 
@@ -110,9 +116,9 @@ export class MessagePartRuntimeImpl implements MessagePartRuntime {
   }
 
   public addToolResult(result: any | ToolResponse<any>) {
-    const state = this.interactionState;
+    const toolCall = this.interactionToolCall;
 
-    if (state.type !== "tool-call")
+    if (!toolCall)
       throw new Error("Tried to add tool result to non-tool message part");
 
     if (!this.messageApi)
@@ -124,8 +130,7 @@ export class MessagePartRuntimeImpl implements MessagePartRuntime {
     const messageId = this.interactionMessageId;
     if (messageId === undefined) throw new Error("Message is not available");
 
-    const toolName = state.toolName;
-    const toolCallId = state.toolCallId;
+    const { toolName, toolCallId } = toolCall;
 
     const response = ToolResponse.toResponse(result);
     this.getInteractionCore().addToolResult({
@@ -142,15 +147,15 @@ export class MessagePartRuntimeImpl implements MessagePartRuntime {
   }
 
   public resumeToolCall(payload: unknown) {
-    const state = this.interactionState;
+    const toolCall = this.interactionToolCall;
 
-    if (state.type !== "tool-call")
+    if (!toolCall)
       throw new Error("Tried to resume tool call on non-tool message part");
 
     if (!this.threadApi) throw new Error("Thread API is not available");
 
     this.getInteractionCore().resumeToolCall({
-      toolCallId: state.toolCallId,
+      toolCallId: toolCall.toolCallId,
       payload,
     });
     void this.unstable_recordInteraction({
@@ -160,9 +165,9 @@ export class MessagePartRuntimeImpl implements MessagePartRuntime {
   }
 
   public respondToToolApproval(response: ToolApprovalResponse): Promise<void> {
-    const state = this.interactionState;
+    const toolCall = this.interactionToolCall;
 
-    if (state.type !== "tool-call")
+    if (!toolCall)
       throw new Error(
         "Tried to respond to tool approval on non-tool message part",
       );
@@ -178,7 +183,7 @@ export class MessagePartRuntimeImpl implements MessagePartRuntime {
             ?.message.content.find(
               (part) =>
                 part.type === "tool-call" &&
-                part.toolCallId === state.toolCallId,
+                part.toolCallId === toolCall.toolCallId,
             );
     const approval = part?.type === "tool-call" ? part.approval : undefined;
     if (
@@ -197,8 +202,8 @@ export class MessagePartRuntimeImpl implements MessagePartRuntime {
   public async unstable_recordInteraction(
     input: Unstable_ToolInteractionInput,
   ): Promise<void> {
-    const state = this.interactionState;
-    if (state.type !== "tool-call")
+    const toolCall = this.interactionToolCall;
+    if (!toolCall)
       throw new Error("Tried to record interaction on non-tool message part");
 
     const messageId = this.interactionMessageId;
@@ -210,7 +215,7 @@ export class MessagePartRuntimeImpl implements MessagePartRuntime {
 
     await core.unstable_recordToolInteraction({
       messageId,
-      toolCallId: state.toolCallId,
+      toolCallId: toolCall.toolCallId,
       interaction: createToolInteraction(input),
     });
   }

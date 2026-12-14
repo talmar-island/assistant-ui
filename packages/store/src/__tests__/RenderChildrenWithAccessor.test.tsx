@@ -1,12 +1,23 @@
 // @vitest-environment jsdom
 
 import type { ReactNode } from "react";
-import { act, render } from "@testing-library/react";
+import { act, cleanup, render } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AuiProvider } from "../AuiProvider";
 import { RenderChildrenWithAccessor } from "../RenderChildrenWithAccessor";
 
+const collectUntilCleared = async (ref: WeakRef<object>) => {
+  const gc = (globalThis as { gc?: () => void }).gc;
+  if (!gc) throw new Error("run vitest with --expose-gc");
+  for (let round = 0; round < 10; round++) {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    gc();
+    if (ref.deref() === undefined) return;
+  }
+};
+
 afterEach(() => {
+  cleanup();
   vi.restoreAllMocks();
 });
 
@@ -124,5 +135,35 @@ describe("RenderChildrenWithAccessor", () => {
     });
 
     expect(renderSpy.mock.calls.length).toBe(initialRenderCount);
+  });
+
+  it("releases replaced state when children never access getItem", async () => {
+    const mount = () => {
+      const testClient = createTestAuiClient();
+      const firstStateRef = new WeakRef(testClient.getItemState());
+      const wrapper = ({ children }: { children: ReactNode }) => (
+        <AuiProvider value={testClient.client as never}>{children}</AuiProvider>
+      );
+
+      render(
+        <RenderChildrenWithAccessor
+          getItemState={() => testClient.getItemState()}
+        >
+          {() => <div>static</div>}
+        </RenderChildrenWithAccessor>,
+        { wrapper },
+      );
+
+      return { testClient, firstStateRef };
+    };
+
+    const { testClient, firstStateRef } = mount();
+
+    act(() => {
+      testClient.update({ value: 2 });
+    });
+
+    await collectUntilCleared(firstStateRef);
+    expect(firstStateRef.deref()).toBeUndefined();
   });
 });

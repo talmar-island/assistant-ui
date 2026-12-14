@@ -2,6 +2,7 @@ import { defineConfig } from "vitest/config";
 
 export default defineConfig({
   test: {
+    execArgv: ["--expose-gc"],
     coverage: {
       include: ["src/**/*.{ts,tsx}"],
       thresholds: {

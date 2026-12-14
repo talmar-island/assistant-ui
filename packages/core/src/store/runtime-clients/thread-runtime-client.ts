@@ -225,7 +225,9 @@ const useThreadClient = ({
     () => pending.map(submissionThreadMessage),
     [pending],
   );
-  const lastIndex = runtimeState.messages.length - 1;
+  const { threadId } = runtimeState;
+  const messageCount = runtimeState.messages.length;
+  const lastIndex = messageCount - 1;
   const messages = useClientLookup([
     ...runtimeState.messages.map((m, index) => {
       const isLast =
@@ -236,10 +238,10 @@ const useThreadClient = ({
           runtime,
           id: m.id,
           threadIdRef,
-          threadId: runtimeState.threadId,
+          threadId,
           isLast,
         }),
-        [runtime, m.id, threadIdRef, runtimeState.threadId, isLast],
+        [runtime, m.id, threadIdRef, threadId, isLast],
       );
     }),
     ...pending.map((row, index) =>
@@ -248,16 +250,10 @@ const useThreadClient = ({
         ThreadMessageClient({
           message: pendingMessages[index]!,
           submission: row,
-          index: runtimeState.messages.length + index,
+          index: messageCount + index,
           isLast: index === pending.length - 1,
         }),
-        [
-          pendingMessages[index],
-          row,
-          runtimeState.messages.length,
-          index,
-          pending.length,
-        ],
+        [pendingMessages[index], row, messageCount, index, pending.length],
       ),
     ),
   ]);
@@ -287,7 +283,7 @@ const useThreadClient = ({
   }, [runtimeState, messages, composer.state, tasks]);
 
   return {
-    getState: () => state,
+    getState: createValueAccessor(state),
     composer: createValueAccessor(composer.methods),
     suggestions: createValueAccessor(suggestions.methods),
     task: createTaskAccessor(tasks, taskClients),

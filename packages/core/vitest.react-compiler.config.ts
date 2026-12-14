@@ -38,6 +38,12 @@ const compiledMessageClient = fileURLToPath(
     import.meta.url,
   ),
 );
+const compiledThreadClient = fileURLToPath(
+  new URL(
+    "./dist/store/runtime-clients/thread-runtime-client.js",
+    import.meta.url,
+  ),
+);
 
 export default defineConfig({
   plugins: [reactCompiler()],
@@ -70,6 +76,10 @@ export default defineConfig({
       {
         find: /^\.\/message-runtime-client$/,
         replacement: compiledMessageClient,
+      },
+      {
+        find: /^\.\/thread-runtime-client$/,
+        replacement: compiledThreadClient,
       },
     ],
   },

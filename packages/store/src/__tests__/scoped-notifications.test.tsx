@@ -477,4 +477,49 @@ describe("scoped store notifications", () => {
     expect(screen.getByTestId("first").textContent).toBe("5");
     expect(screen.getByTestId("second").textContent).toBe("5");
   });
+
+  it("releases the first render's selector closure after subsequent renders", async () => {
+    const gc = (globalThis as { gc?: () => void }).gc;
+    if (!gc) throw new Error("run vitest with --expose-gc");
+
+    const SelectorReader: FC<{ payload: { label: string } }> = ({
+      payload,
+    }) => {
+      const value = useAuiState(
+        (s) => `${payload.label}:${s.signalCounter.count}`,
+      );
+      return <span data-testid="reader">{value}</span>;
+    };
+
+    const mount = () => {
+      let setPayload!: (next: { label: string }) => void;
+      let firstRef!: WeakRef<object>;
+      const Host: FC = () => {
+        const [payload, updatePayload] = useState(() => {
+          const initial = { label: "first" };
+          firstRef = new WeakRef(initial);
+          return initial;
+        });
+        setPayload = updatePayload;
+        return <SelectorReader payload={payload} />;
+      };
+      setup(<Host />);
+      return { setPayload, firstRef };
+    };
+
+    const { setPayload, firstRef } = mount();
+    expect(screen.getByTestId("reader").textContent).toBe("first:0");
+
+    // Two subsequent renders cycle both React Fibers (current and alternate).
+    act(() => setPayload({ label: "second" }));
+    act(() => setPayload({ label: "third" }));
+    expect(screen.getByTestId("reader").textContent).toBe("third:0");
+
+    for (let round = 0; round < 10; round++) {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      gc();
+      if (firstRef.deref() === undefined) break;
+    }
+    expect(firstRef.deref()).toBeUndefined();
+  });
 });

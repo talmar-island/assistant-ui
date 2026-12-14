@@ -68,6 +68,9 @@ const createPartAccessor =
     return parts.get({ index });
   };
 
+const createMessageIdRef = (runtime: MessageRuntime) =>
+  liveRef(() => runtime.getState().id);
+
 const useMessageClient = ({
   runtime,
   threadIdRef,
@@ -86,10 +89,7 @@ const useMessageClient = ({
   const [isCopiedState, setIsCopied] = useState(false);
   const [isHoveringState, setIsHovering] = useState(false);
 
-  const messageIdRef = useMemo(
-    () => liveRef(() => runtime.getState().id),
-    [runtime],
-  );
+  const messageIdRef = useMemo(() => createMessageIdRef(runtime), [runtime]);
   const { status, id: messageId } = runtimeState;
   const previousStatus = useRef(status);
   const emitMessageEvent = (

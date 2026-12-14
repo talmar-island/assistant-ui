@@ -1,6 +1,9 @@
+import { setFlagsFromString } from "node:v8";
+import { runInNewContext } from "node:vm";
 import { describe, expect, it, vi } from "vitest";
 import { ExternalStoreRuntimeCore } from "../../runtimes/external-store/external-store-runtime-core";
 import type { ThreadRuntimeCore } from "../interfaces/thread-runtime-core";
+import { bindExternalStoreMessage } from "../utils/external-store-message";
 import { AssistantRuntimeImpl } from "./assistant-runtime";
 import type { MessageStateBinding } from "./bindings";
 import type { MessagePartState } from "./message-part-runtime";
@@ -758,5 +761,126 @@ describe("MessagePartRuntime non-tool actions", () => {
     });
 
     expect(() => invoke(part)).toThrow(error);
+  });
+});
+
+setFlagsFromString("--expose-gc");
+const gc = runInNewContext("gc") as () => void;
+
+const collectUntilCleared = async (refs: readonly WeakRef<object>[]) => {
+  for (let round = 0; round < 10; round++) {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    gc();
+    if (refs.every((ref) => ref.deref() === undefined)) return;
+  }
+};
+
+describe("MessagePartRuntime state retention", () => {
+  it("releases the initial part state and its external message snapshot after updates while preserving retained tool actions", async () => {
+    const addToolResult = vi.fn();
+    const resumeToolCall = vi.fn();
+    const respondToToolApproval = vi.fn(async () => {});
+    const recordInteraction = vi.fn(async () => {});
+    const originalCore = {
+      getMessageById: () => ({
+        parentId: null,
+        message: { ...message, content: [retainedToolPart] },
+        index: 0,
+      }),
+      addToolResult,
+      resumeToolCall,
+      respondToToolApproval,
+      unstable_recordToolInteraction: recordInteraction,
+    } as unknown as ThreadRuntimeCore;
+
+    const setup = () => {
+      const initialExternalMessage = {
+        id: "message-1",
+        step: 0,
+        outputs: [{ payload: "initial-output" }],
+      };
+      const initialPart: MessagePartState = {
+        ...retainedToolPart,
+        result: { payload: "initial-result" },
+      };
+      bindExternalStoreMessage(initialPart, [initialExternalMessage]);
+
+      const { runtime, replace } = createRetainedRuntime(
+        originalCore,
+        initialPart,
+      );
+      const initialPartRef = new WeakRef(initialPart);
+      const initialExternalRef = new WeakRef(initialExternalMessage);
+      replace({
+        part: {
+          ...retainedToolPart,
+          result: { payload: "updated-result" },
+        },
+        messageId: "message-2",
+        threadId: "thread-2",
+      });
+      return { runtime, replace, initialPartRef, initialExternalRef };
+    };
+
+    const { runtime, replace, initialPartRef, initialExternalRef } = setup();
+
+    await collectUntilCleared([initialPartRef, initialExternalRef]);
+    expect(initialPartRef.deref()).toBeUndefined();
+    expect(initialExternalRef.deref()).toBeUndefined();
+
+    const replacementCore = {
+      getMessageById: () => undefined,
+      addToolResult: vi.fn(),
+      resumeToolCall: vi.fn(),
+      respondToToolApproval: vi.fn(async () => {}),
+      unstable_recordToolInteraction: vi.fn(async () => {}),
+    } as unknown as ThreadRuntimeCore;
+    replace({
+      part: replacementToolPart,
+      messageId: "message-2",
+      core: replacementCore,
+      threadId: "thread-2",
+    });
+
+    runtime.addToolResult({ answer: "ok" });
+    runtime.resumeToolCall({ answer: "yes" });
+    await runtime.respondToToolApproval({ approved: true });
+    await runtime.unstable_recordInteraction({
+      type: "action",
+      payload: { clicked: true },
+    });
+
+    expect(addToolResult).toHaveBeenCalledWith(
+      expect.objectContaining({
+        messageId: "message-1",
+        toolName: "weather",
+        toolCallId: "call-1",
+        result: { answer: "ok" },
+      }),
+    );
+    expect(resumeToolCall).toHaveBeenCalledWith({
+      toolCallId: "call-1",
+      payload: { answer: "yes" },
+    });
+    expect(respondToToolApproval).toHaveBeenCalledWith({
+      approvalId: "approval-1",
+      approved: true,
+    });
+    expect(recordInteraction).toHaveBeenCalledWith(
+      expect.objectContaining({
+        messageId: "message-1",
+        toolCallId: "call-1",
+        interaction: expect.objectContaining({
+          type: "action",
+          payload: { clicked: true },
+        }),
+      }),
+    );
+    expect(replacementCore.addToolResult).not.toHaveBeenCalled();
+    expect(replacementCore.resumeToolCall).not.toHaveBeenCalled();
+    expect(replacementCore.respondToToolApproval).not.toHaveBeenCalled();
+    expect(
+      replacementCore.unstable_recordToolInteraction,
+    ).not.toHaveBeenCalled();
   });
 });
