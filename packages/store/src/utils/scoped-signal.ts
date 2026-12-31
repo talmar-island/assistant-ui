@@ -92,6 +92,13 @@ const collectReads = <T>(
   }
 };
 
+// Module scope keeps `read` out of useTrackedSyncExternalStore's V8 closure
+// context, which is retained for the component's lifetime by subscribeToReads.
+const createTrackedSnapshot =
+  <T>(read: () => T, readsRef: { current: Reads | null }) =>
+  () =>
+    collectReads(read, readsRef);
+
 /**
  * `useSyncExternalStore` whose subscription follows the snapshot's reads: it
  * listens to the signals the latest read tracked, or to `subscribe` when that
@@ -170,7 +177,7 @@ export const useTrackedSyncExternalStore = <T>(
     [subscribe],
   );
 
-  const getSnapshot = tapHosted ? read : () => collectReads(read, readsRef);
+  const getSnapshot = tapHosted ? read : createTrackedSnapshot(read, readsRef);
 
   // A server render never subscribes, and a hydrated reader starts on the
   // host-wide subscription until the resync below retargets it

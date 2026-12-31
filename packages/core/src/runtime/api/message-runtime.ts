@@ -32,19 +32,29 @@ import type { MessageStateBinding } from "./bindings";
 const getMessagePartState = (
   message: MessageRuntimeState,
   partIndex: number,
+  innerMessageRef: { current: unknown },
 ): MessagePartState | SKIP_UPDATE => {
   const part = message.content[partIndex];
   if (!part) {
     return SKIP_UPDATE;
   }
 
-  // if the message part is the same, don't update
   const status = toMessagePartStatus(message, partIndex, part);
-  return Object.freeze({
+  innerMessageRef.current = (part as any)[symbolInnerMessage];
+  const state: MessagePartState = {
     ...part,
-    ...{ [symbolInnerMessage]: (part as any)[symbolInnerMessage] },
     status: status as MessagePartStatus,
+  };
+  // ShallowMemoizeSubject skips updating its cached state when enumerable keys
+  // are unchanged, so backing the symbol through a shared non-enumerable getter
+  // releases prior external message snapshots without triggering extra
+  // re-renders or leaking the symbol into JSX `{...part}` spreads.
+  Object.defineProperty(state, symbolInnerMessage, {
+    get: () => innerMessageRef.current,
+    enumerable: false,
+    configurable: false,
   });
+  return Object.freeze(state);
 };
 
 export type MessageRuntimeState = ThreadMessage & {
@@ -266,6 +276,7 @@ export class MessageRuntimeImpl implements MessageRuntime {
 
   public getMessagePartByIndex(idx: number) {
     if (idx < 0) throw new Error("Message part index must be >= 0");
+    const innerMessageRef: { current: unknown } = { current: undefined };
     return new MessagePartRuntimeImpl(
       new ShallowMemoizeSubject({
         path: {
@@ -274,7 +285,7 @@ export class MessageRuntimeImpl implements MessageRuntime {
           messagePartSelector: { type: "index", index: idx },
         },
         getState: () => {
-          return getMessagePartState(this.getState(), idx);
+          return getMessagePartState(this.getState(), idx, innerMessageRef);
         },
         subscribe: (callback) => this._core.subscribe(callback),
       }),
@@ -284,6 +295,7 @@ export class MessageRuntimeImpl implements MessageRuntime {
   }
 
   public getMessagePartByToolCallId(toolCallId: string) {
+    const innerMessageRef: { current: unknown } = { current: undefined };
     return new MessagePartRuntimeImpl(
       new ShallowMemoizeSubject({
         path: {
@@ -298,7 +310,7 @@ export class MessageRuntimeImpl implements MessageRuntime {
               part.type === "tool-call" && part.toolCallId === toolCallId,
           );
           if (idx === -1) return SKIP_UPDATE;
-          return getMessagePartState(state, idx);
+          return getMessagePartState(state, idx, innerMessageRef);
         },
         subscribe: (callback) => this._core.subscribe(callback),
       }),

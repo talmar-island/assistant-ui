@@ -29,6 +29,7 @@ import { ComposerClient } from "./composer-runtime-client";
 import { MessagePartClient } from "./message-part-runtime-client";
 import { MessageClient } from "./message-runtime-client";
 import { ThreadListItemClient } from "./thread-list-item-runtime-client";
+import { ThreadClient } from "./thread-runtime-client";
 
 setFlagsFromString("--expose-gc");
 const gc = runInNewContext("gc") as () => void;
@@ -282,6 +283,66 @@ describe("compiled runtime clients", () => {
 
     await collectUntilCleared(firstRef);
     expect(firstRef.deref()).toBeUndefined();
+  });
+
+  it("ThreadClient keeps only the latest tool results while a multi-step turn adds parts", async () => {
+    const STEPS = 4;
+    const mount = () => {
+      const snapshots: WeakRef<object>[][] = [];
+      const makeAdapter = (
+        steps: number,
+      ): ExternalStoreAdapter<ThreadMessageLike> => {
+        const results = Array.from({ length: steps }, (_, step) => ({ step }));
+        snapshots.push(results.map((result) => new WeakRef(result)));
+        return {
+          isRunning: true,
+          messages: [
+            {
+              id: "m1",
+              role: "assistant",
+              content: results.map((result, step) => ({
+                type: "tool-call",
+                toolCallId: `call-${step}`,
+                toolName: "fetch",
+                args: {},
+                result,
+              })),
+            },
+          ],
+          convertMessage: (m) => m,
+          onNew: async () => {},
+        };
+      };
+
+      const core = new ExternalStoreRuntimeCore(makeAdapter(1));
+      const runtime = new AssistantRuntimeImpl(core);
+      const client = mountConfig(
+        AuiConfig({ thread: ThreadClient({ runtime: runtime.thread }) }),
+      );
+      for (let steps = 2; steps <= STEPS; steps++) {
+        act(() => {
+          flushTapSync(() => core.setAdapter(makeAdapter(steps)));
+        });
+      }
+      return { client, snapshots };
+    };
+
+    const { client, snapshots } = mount();
+    for (const ref of snapshots.slice(0, -1).flat()) {
+      await collectUntilCleared(ref);
+    }
+
+    const retainedPerSnapshot = snapshots.map(
+      (refs) => refs.filter((ref) => ref.deref() !== undefined).length,
+    );
+    expect(retainedPerSnapshot).toEqual([0, 0, 0, STEPS]);
+    expect(
+      client
+        .thread()
+        .message({ index: 0 })
+        .part({ index: STEPS - 1 })
+        .getState(),
+    ).toMatchObject({ toolCallId: "call-3", result: { step: 3 } });
   });
 
   it.each(["before", "after"] as const)(

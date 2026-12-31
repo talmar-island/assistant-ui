@@ -10,21 +10,30 @@ export const useGetItemAccessor = <T,>(
 ) => {
   const aui = useAui();
 
-  // Track access with a dedicated flag:
-  // useSyncExternalStore may call getSnapshot() after commit (tearing checks),
-  // which would re-cache the current state and mask later real updates.
-  // Use the current state as the pre-access snapshot so the post-commit check
-  // matches getItemState(aui) and doesn't schedule an unnecessary re-render.
+  // Track access without snapshotting the initial item state before getItem is
+  // called, so unaccessed rows do not pin their first-render state forever.
+  // Comparing against the last read value keeps useSyncExternalStore's
+  // post-commit tearing check from scheduling an extra render on first access.
   const accessedRef = useRef(false);
-  const currentValue = accessedRef.current ? null : getItemState(aui);
-  useAuiState(() => {
-    if (!accessedRef.current) return currentValue;
-    return getItemState(aui);
+  const lastValueRef = useRef<T | undefined>(undefined);
+  const versionRef = useRef(0);
+
+  const version = useAuiState(() => {
+    if (!accessedRef.current) return versionRef.current;
+    const next = getItemState(aui);
+    if (!Object.is(next, lastValueRef.current)) {
+      lastValueRef.current = next;
+      versionRef.current += 1;
+    }
+    return versionRef.current;
   });
 
   return () => {
+    const value = getItemState(aui);
     accessedRef.current = true;
-    return getItemState(aui);
+    lastValueRef.current = value;
+    versionRef.current = version;
+    return value;
   };
 };
 
