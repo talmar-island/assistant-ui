@@ -44,6 +44,12 @@ const compiledComposerClient = fileURLToPath(
     import.meta.url,
   ),
 );
+const compiledThreadClient = fileURLToPath(
+  new URL(
+    "./dist/store/runtime-clients/thread-runtime-client.js",
+    import.meta.url,
+  ),
+);
 
 export default defineConfig({
   plugins: [reactCompiler()],
@@ -80,6 +86,10 @@ export default defineConfig({
       {
         find: /^\.\/composer-runtime-client$/,
         replacement: compiledComposerClient,
+      },
+      {
+        find: /^\.\/thread-runtime-client$/,
+        replacement: compiledThreadClient,
       },
     ],
   },
